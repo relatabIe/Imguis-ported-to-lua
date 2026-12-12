@@ -1384,6 +1384,12 @@ local toastOrder = 0
 
 function Library:Notify(message, duration)
     if not self.Notifications or self.Unloaded then return end
+    -- anything sent during the intro waits for it, otherwise it'd sit under the dim
+    local left = (self._introEnds or 0) - os.clock()
+    if left > 0 then
+        task.delay(left, self.Notify, self, message, duration)
+        return
+    end
     if type(message) == "table" then
         duration = message.Duration
         message = message.Text or message.Title
@@ -1596,6 +1602,106 @@ local function shadow(root)
     })
 end
 
+-- intro
+-- plays on the top gui while the script keeps building the window underneath, then hands over to it
+local function playIntro(window, title, suffix)
+    local Back, Quint, Quad = Enum.EasingStyle.Back, Enum.EasingStyle.Quint, Enum.EasingStyle.Quad
+    local holder = frame({ Size = UDim2.fromScale(1, 1), ZIndex = 90, Parent = TopGui })
+    local dim = new("Frame", {
+        Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 1,
+        BorderSizePixel = 0, ZIndex = 90, Parent = holder,
+    })
+    local stage = frame({
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, -10), Size = UDim2.fromOffset(260, 170),
+        ZIndex = 91, Parent = holder,
+    })
+
+    -- the shadow image doubles as a soft glow once it's tinted
+    local halo
+    if Images.shadow then
+        halo = image(stage, "shadow", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(130, 44),
+            Size = UDim2.fromOffset(150, 150), ImageTransparency = 1, ZIndex = 91,
+        })
+        paint(halo, "ImageColor3", "Accent")
+    end
+
+    local mark, markScale
+    if Images.logo then
+        mark = image(stage, "logo", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(130, 44), Size = UDim2.fromOffset(58, 58),
+            ImageTransparency = 1, Rotation = -14, ZIndex = 93,
+        })
+        paint(mark, "ImageColor3", "LogoFill")
+        markScale = new("UIScale", { Scale = 0.35, Parent = mark })
+    else
+        mark = gem(stage, Vector2.new(2.3, 0), Vector2.new(0, 2.3), {
+            Fill = "LogoFill", Line = "LogoLine", ZIndex = 93,
+        })
+        mark.Position = UDim2.fromOffset(130, 44)
+        mark.Visible = false
+    end
+
+    local brand = text({
+        Position = UDim2.fromOffset(0, 88), Size = UDim2.new(1, 0, 0, 24), RichText = true,
+        Text = title .. '<font color="' .. hex(Theme.Accent) .. '">' .. suffix .. "</font>",
+        FontFace = Fonts.Semibold, TextSize = 20, TextColor3 = Theme.Text,
+        TextXAlignment = Enum.TextXAlignment.Center, MaxVisibleGraphemes = 0, ZIndex = 93, Parent = stage,
+    })
+    local welcome = text({
+        Position = UDim2.fromOffset(0, 114), Size = UDim2.new(1, 0, 0, 16), TextColor3 = Theme.Value,
+        TextXAlignment = Enum.TextXAlignment.Center, TextTransparency = 1, ZIndex = 93, Parent = stage,
+    })
+    local track = fill(stage, "Track", {
+        AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromOffset(130, 146), Size = UDim2.fromOffset(150, 2),
+        BackgroundTransparency = 1, ZIndex = 93,
+    })
+    corner(track, FULL)
+    local bar = fill(track, "Accent", { Size = UDim2.fromScale(0, 1), ZIndex = 94 })
+    corner(bar, FULL)
+
+    tween(dim, { BackgroundTransparency = 0.4 }, 0.4, Quad)
+    task.wait(0.12)
+    if halo then tween(halo, { ImageTransparency = 0.55 }, 0.6, Quad) end
+    if markScale then
+        tween(markScale, { Scale = 1 }, 0.55, Back)
+        tween(mark, { ImageTransparency = 0, Rotation = 0 }, 0.45, Quint)
+    else
+        mark.Visible = true
+    end
+
+    task.wait(0.35)
+    local letters = utf8.len(title .. suffix) or #(title .. suffix)
+    tween(brand, { MaxVisibleGraphemes = letters }, 0.04 * letters, Enum.EasingStyle.Linear)
+
+    task.wait(0.3)
+    welcome.Text = "welcome back, " .. tostring(Library._watermarkUser or LocalPlayer.Name)
+    tween(welcome, { TextTransparency = 0 }, 0.35, Quad)
+    tween(track, { BackgroundTransparency = 0 }, 0.3, Quad)
+    tween(bar, { Size = UDim2.fromScale(1, 1) }, 0.9, Quad, Enum.EasingDirection.InOut)
+    task.wait(1.05)
+
+    -- out: everything lifts and fades, the window scales in behind it
+    tween(stage, { Position = UDim2.new(0.5, 0, 0.5, -26) }, 0.35, Quint)
+    tween(dim, { BackgroundTransparency = 1 }, 0.45, Quad)
+    if halo then tween(halo, { ImageTransparency = 1 }, 0.3, Quad) end
+    if markScale then
+        tween(markScale, { Scale = 1.15 }, 0.35, Quint)
+        tween(mark, { ImageTransparency = 1 }, 0.3, Quad)
+    else
+        mark.Visible = false
+    end
+    tween(brand, { TextTransparency = 1 }, 0.3, Quad)
+    tween(welcome, { TextTransparency = 1 }, 0.3, Quad)
+    tween(track, { BackgroundTransparency = 1 }, 0.3, Quad)
+    tween(bar, { BackgroundTransparency = 1 }, 0.3, Quad)
+
+    window._intro = false
+    if window.Visible then window:SetVisible(true) end
+    task.wait(0.5)
+    holder:Destroy()
+end
+
 function Library:CreateWindow(opts)
     opts = opts or {}
     local window = setmetatable({
@@ -1714,16 +1820,25 @@ function Library:CreateWindow(opts)
     end)
 
     table.insert(Library.Windows, window)
+
+    if opts.Intro ~= false and Library.Animations then
+        window._intro = true
+        Library._introEnds = os.clock() + 2.7
+        root.Visible = false
+        task.spawn(playIntro, window, window.Title, window.Suffix)
+    end
     return window
 end
 
 function Window:SetVisible(on)
     self.Visible = on
     local root, scale = self._root, self._rootScale
+    -- the intro shows the window itself when it's done
+    if self._intro then return end
     if on then
         root.Visible = true
-        scale.Scale = 0.96
-        tween(scale, { Scale = 1 }, Motion.Base)
+        scale.Scale = 0.94
+        tween(scale, { Scale = 1 }, Motion.Slow)
     else
         closePopup(true)
         local tw = tween(scale, { Scale = 0.96 }, Motion.Fast)
