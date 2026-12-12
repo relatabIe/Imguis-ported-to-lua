@@ -47,7 +47,6 @@ local function rgb(r, g, b) return Color3.fromRGB(r, g, b) end
 
 local Theme = {
     Accent      = rgb(142, 187, 255),
-    Outline     = rgb(12, 12, 12),
     Body        = rgb(20, 20, 20),
     Header      = rgb(23, 23, 23),
     Footer      = rgb(24, 24, 24),
@@ -297,6 +296,14 @@ end
 local function hex(c)
     return string.format("#%02X%02X%02X",
         math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
+end
+
+-- "Kitty" + accent "ware" as one rich-text label; two labels side by side leave a gap whenever the
+-- measured width and the drawn width disagree. returns a paint function so it follows the accent
+local function brandText(title, suffix)
+    return function(t)
+        return title .. '<font color="' .. hex(t.Accent) .. '">' .. suffix .. "</font>"
+    end
 end
 
 local function fromHex(s)
@@ -1302,25 +1309,19 @@ do
     }, "Panel", "PanelBorder", 6)
     fill(face, "Accent", { Position = UDim2.fromOffset(4, 0), Size = UDim2.new(1, -8, 0, 1), ZIndex = 71 })
     local brand = text({
-        Position = UDim2.fromOffset(11, 0), Size = UDim2.new(0, 40, 1, 0), Text = "Kitty",
+        Position = UDim2.fromOffset(11, 0), Size = UDim2.new(0, 120, 1, 0), RichText = true,
         FontFace = Fonts.Medium, TextColor3 = Theme.Text, ZIndex = 71, Parent = face,
     })
-    local dot = text({
-        Size = UDim2.fromScale(0, 1), Text = "ware", FontFace = Fonts.Medium, ZIndex = 71, Parent = face,
-    })
-    paint(dot, "TextColor3", "Accent")
+    paint(brand, "Text", brandText("Kitty", "ware"))
     local info = text({ Size = UDim2.fromScale(0, 1), TextColor3 = Theme.Value, ZIndex = 71, Parent = face })
 
     Library._watermarkUser = LocalPlayer.Name
     local function layout()
-        local bw = measure("Kitty", 11, Fonts.Medium).X
-        local dw = measure("ware", 11, Fonts.Medium).X
-        dot.Position = UDim2.fromOffset(11 + bw, 0)
-        info.Position = UDim2.fromOffset(11 + bw + dw + 10, 0)
+        local bw = measure("Kittyware", 11, Fonts.Medium).X
+        info.Position = UDim2.fromOffset(11 + bw + 10, 0)
         local iw = measure(info.Text, 11).X
         info.Size = UDim2.new(0, iw + 4, 1, 0)
-        brand.Size = UDim2.new(0, bw + 2, 1, 0)
-        watermark.Size = UDim2.fromOffset(11 + bw + dw + 10 + iw + 12, 28)
+        watermark.Size = UDim2.fromOffset(11 + bw + 10 + iw + 12, 28)
     end
 
     local frames, elapsed = 0, 0
@@ -1463,7 +1464,7 @@ local function playIntro(window, title, suffix)
 
     local brand = text({
         Position = UDim2.fromOffset(0, 88), Size = UDim2.new(1, 0, 0, 24), RichText = true,
-        Text = title .. '<font color="' .. hex(Theme.Accent) .. '">' .. suffix .. "</font>",
+        Text = brandText(title, suffix)(Theme),
         FontFace = Fonts.Semibold, TextSize = 20, TextColor3 = Theme.Text,
         TextXAlignment = Enum.TextXAlignment.Center, MaxVisibleGraphemes = 0, ZIndex = 93, Parent = stage,
     })
@@ -1537,15 +1538,6 @@ function Library:CreateWindow(opts)
     local rootScale = new("UIScale", { Parent = root })
     shadow(root)
 
-    -- border: dark, accent, dark, then a grey edge on the body, the way kittyware draws its window
-    for _, ring in ipairs({ { 4, "Outline" }, { 3, "Accent" }, { 2, "Outline" }, { 1, "FieldBorder" } }) do
-        local grow, key = ring[1], ring[2]
-        local edge = fill(root, key, {
-            Position = UDim2.fromOffset(-grow, -grow), Size = UDim2.new(1, grow * 2, 1, grow * 2), ZIndex = 1,
-        })
-        corner(edge, 8 + grow)
-    end
-
     local body = fill(root, "Body", { Size = UDim2.fromScale(1, 1), ClipsDescendants = true, ZIndex = 1 })
     corner(body, 8)
 
@@ -1576,16 +1568,11 @@ function Library:CreateWindow(opts)
     local logo = icon(body, "cat", 18, "Accent", 2, 7)
     logo.Frame.Position = UDim2.fromOffset(15, 14)
 
-    local titleWidth = measure(window.Title, 13, Fonts.Medium).X
-    text({
-        Position = UDim2.fromOffset(42, 0), Size = UDim2.fromOffset(titleWidth + 2, HEADER_H), Text = window.Title,
+    local brand = text({
+        Position = UDim2.fromOffset(42, 0), Size = UDim2.fromOffset(300, HEADER_H), RichText = true,
         FontFace = Fonts.Medium, TextSize = 13, TextColor3 = Theme.Text, ZIndex = 7, Parent = body,
     })
-    local suffix = text({
-        Position = UDim2.fromOffset(42 + titleWidth, 0), Size = UDim2.fromOffset(60, HEADER_H), Text = window.Suffix,
-        FontFace = Fonts.Medium, TextSize = 13, ZIndex = 7, Parent = body,
-    })
-    paint(suffix, "TextColor3", "Accent")
+    paint(brand, "Text", brandText(window.Title, window.Suffix))
 
     local nav = frame({ Size = UDim2.new(1, 0, 0, HEADER_H), ZIndex = 7, Parent = body })
     local pill = fill(nav, "Accent", {
