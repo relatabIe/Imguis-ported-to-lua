@@ -254,11 +254,13 @@ local function isMove(input)
     return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
 end
 
+-- AbsolutePosition counts from under the top bar even with IgnoreGuiInset, while GetMouseLocation
+-- counts from the top of the screen, so the bar's height comes off to put both in the same space
 local function pointer(input)
     if input and input.UserInputType == Enum.UserInputType.Touch then
-        return Vector2.new(input.Position.X, input.Position.Y) + GuiService:GetGuiInset()
+        return Vector2.new(input.Position.X, input.Position.Y)
     end
-    return UserInputService:GetMouseLocation()
+    return UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
 end
 
 local function inside(obj, p)
@@ -421,9 +423,9 @@ end
 
 function Library:_depends(row, rule)
     if not rule then return end
-    local dim = fill(row, "Panel", {
-        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0.4, ZIndex = 40, Visible = false, Active = true,
-    })
+    -- a button, not a frame, so a disabled row really can't be clicked
+    local dim = hit(row, { BackgroundTransparency = 0.4, ZIndex = 40, Visible = false })
+    paint(dim, "BackgroundColor3", "Panel")
     table.insert(self._deps, { dim = dim, rule = rule })
     self:_refreshDeps()
 end
@@ -1098,6 +1100,9 @@ local function shell(width)
         Size = UDim2.fromOffset(width, 0), ClipsDescendants = true, ZIndex = 50, Visible = false,
         Parent = TopGui,
     })
+    -- popups live on the top gui and frames don't stop clicks, so without this button a click in
+    -- a popup also lands on whatever row is underneath it in the window
+    hit(wrap, { ZIndex = 50 })
     local edge, face = bordered(wrap, {
         Size = UDim2.fromScale(1, 1), ZIndex = 50,
     }, "Panel", "PanelBorder", 6)
@@ -1179,99 +1184,124 @@ local function openList(owner, anchor, values, opts)
 end
 
 -- colour picker
-local PICK_W, PICK_INNER, SV_H = 196, 172, 110
+local PICK_W, PICK_INNER, SV_H, BAR_H = 196, 172, 110, 8
+
+local function pickerKnob(parent, z)
+    local k = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(6, 14),
+        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = z, Parent = parent,
+    })
+    corner(k, FULL)
+    new("UIStroke", { Color = Color3.new(0, 0, 0), Transparency = 0.55, Parent = k })
+    return k
+end
 
 local function openPicker(owner, anchor, get, set, allowAlpha)
     local colour, alpha = get()
     local h, s, v = colour:ToHSV()
-    local height = allowAlpha and 198 or 180
     local wrap, face = shell(PICK_W)
 
+    -- saturation / value
     local sv = new("Frame", {
         Position = UDim2.fromOffset(12, 12), Size = UDim2.fromOffset(PICK_INNER, SV_H),
         BackgroundColor3 = Color3.fromHSV(h, 1, 1), BorderSizePixel = 0, ZIndex = 51, Parent = face,
     })
-    corner(sv, 3)
-    local white = new("Frame", {
-        Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
-        ZIndex = 52, Parent = sv,
-    })
-    corner(white, 3)
-    new("UIGradient", { Transparency = NumberSequence.new(0, 1), Parent = white })
-    local black = new("Frame", {
-        Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0,
-        ZIndex = 53, Parent = sv,
-    })
-    corner(black, 3)
-    new("UIGradient", { Transparency = NumberSequence.new(1, 0), Rotation = 90, Parent = black })
-    local cursor = frame({
-        AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(9, 9), ZIndex = 54, Parent = sv,
-    })
+    corner(sv, 4)
+    for _, layer in ipairs({ { Color3.new(1, 1, 1), NumberSequence.new(0, 1), 0 },
+        { Color3.new(0, 0, 0), NumberSequence.new(1, 0), 90 } }) do
+        local f = new("Frame", {
+            Size = UDim2.fromScale(1, 1), BackgroundColor3 = layer[1], BorderSizePixel = 0, ZIndex = 52, Parent = sv,
+        })
+        corner(f, 4)
+        new("UIGradient", { Transparency = layer[2], Rotation = layer[3], Parent = f })
+    end
+    -- white ring with a faint dark edge so it reads on light and dark colours alike
+    local cursor = frame({ AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(10, 10), ZIndex = 54, Parent = sv })
     corner(cursor, FULL)
-    new("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 1.5, Parent = cursor })
+    new("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 2, Parent = cursor })
+    local cursorEdge = frame({
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(14, 14),
+        ZIndex = 54, Parent = cursor,
+    })
+    corner(cursorEdge, FULL)
+    new("UIStroke", { Color = Color3.new(0, 0, 0), Transparency = 0.6, Parent = cursorEdge })
 
+    -- hue
     local hueY = 12 + SV_H + 10
     local hueBar = new("Frame", {
-        Position = UDim2.fromOffset(12, hueY), Size = UDim2.fromOffset(PICK_INNER, 10),
+        Position = UDim2.fromOffset(12, hueY), Size = UDim2.fromOffset(PICK_INNER, BAR_H),
         BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 51, Parent = face,
     })
-    corner(hueBar, 3)
+    corner(hueBar, FULL)
     local rainbow = {}
-    for k = 0, 6 do
-        table.insert(rainbow, ColorSequenceKeypoint.new(k / 6, Color3.fromHSV((k / 6) % 1, 1, 1)))
+    for k = 0, 12 do
+        table.insert(rainbow, ColorSequenceKeypoint.new(k / 12, Color3.fromHSV((k / 12) % 1, 1, 1)))
     end
     new("UIGradient", { Color = ColorSequence.new(rainbow), Parent = hueBar })
-    local hueKnob = new("Frame", {
-        AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromOffset(0, -2), Size = UDim2.fromOffset(4, 14),
-        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 52, Parent = hueBar,
-    })
-    corner(hueKnob, 2)
+    local hueKnob = pickerKnob(hueBar, 52)
 
+    -- alpha
     local alphaBar, alphaFill, alphaKnob
-    local alphaY = hueY + 18
+    local alphaY = hueY + BAR_H + 10
     if allowAlpha then
         alphaBar = frame({
-            Position = UDim2.fromOffset(12, alphaY), Size = UDim2.fromOffset(PICK_INNER, 10), ZIndex = 51,
+            Position = UDim2.fromOffset(12, alphaY), Size = UDim2.fromOffset(PICK_INNER, BAR_H), ZIndex = 51,
             Parent = face,
         })
-        checker(alphaBar, Vector2.new(PICK_INNER, 10), 5, 51)
-        alphaFill = new("Frame", {
-            Size = UDim2.fromScale(1, 1), BorderSizePixel = 0, ZIndex = 52, Parent = alphaBar,
-        })
+        checker(alphaBar, Vector2.new(PICK_INNER, BAR_H), 4, 51, BAR_H / 2)
+        alphaFill = new("Frame", { Size = UDim2.fromScale(1, 1), BorderSizePixel = 0, ZIndex = 52, Parent = alphaBar })
+        corner(alphaFill, FULL)
         new("UIGradient", { Transparency = NumberSequence.new(1, 0), Parent = alphaFill })
-        alphaKnob = new("Frame", {
-            AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromOffset(0, -2), Size = UDim2.fromOffset(4, 14),
-            BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 53, Parent = alphaBar,
-        })
-        corner(alphaKnob, 2)
+        alphaKnob = pickerKnob(alphaBar, 53)
     end
 
-    local rowY = (allowAlpha and alphaY or hueY) + 22
+    -- hex and opacity fields
+    local rowY = (allowAlpha and alphaY or hueY) + BAR_H + 12
+    local _, hexFace = bordered(face, {
+        Position = UDim2.fromOffset(12, rowY), Size = UDim2.fromOffset(allowAlpha and 110 or PICK_INNER, 22),
+        ZIndex = 51,
+    }, "Field", "FieldBorder", 4)
     local hexBox = text({
-        Class = "TextBox", Position = UDim2.fromOffset(12, rowY), Size = UDim2.fromOffset(90, 18),
-        FontFace = Fonts.Medium, TextColor3 = Theme.Text, ZIndex = 51, Parent = face,
+        Class = "TextBox", Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -16, 1, 0),
+        FontFace = Fonts.Medium, TextColor3 = Theme.Text, ZIndex = 52, Parent = hexFace,
     })
-    local alphaText = text({
-        Position = UDim2.fromOffset(12, rowY), Size = UDim2.fromOffset(PICK_INNER, 18), TextColor3 = Theme.Value,
-        TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 51, Visible = allowAlpha and true or false, Parent = face,
-    })
+    local alphaText
+    if allowAlpha then
+        local _, alphaFace = bordered(face, {
+            AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, rowY), Size = UDim2.fromOffset(54, 22),
+            ZIndex = 51,
+        }, "Field", "FieldBorder", 4)
+        alphaText = text({
+            Size = UDim2.fromScale(1, 1), FontFace = Fonts.Medium, TextColor3 = Theme.Value,
+            TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 52, Parent = alphaFace,
+        })
+    end
+    local height = rowY + 22 + 12
+
+    -- knobs stay inside the rounded ends
+    local function along(t) return UDim2.new(0, 3 + t * (PICK_INNER - 6), 0.5, 0) end
 
     local function push()
         colour = Color3.fromHSV(h, s, v)
         sv.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
         cursor.Position = UDim2.fromScale(s, 1 - v)
-        hueKnob.Position = UDim2.new(h, 0, 0, -2)
+        hueKnob.Position = along(h)
         if alphaBar then
             alphaFill.BackgroundColor3 = colour
-            alphaKnob.Position = UDim2.new(1 - alpha, 0, 0, -2)
+            alphaKnob.Position = along(1 - alpha)
             alphaText.Text = math.floor((1 - alpha) * 100 + 0.5) .. "%"
         end
         if not hexBox:IsFocused() then hexBox.Text = hex(colour) end
         set(colour, alpha)
     end
 
-    local function dragOn(area, apply)
-        area.InputBegan:Connect(function(input)
+    -- the drag zones are buttons on top, so presses land on them and nothing behind the popup
+    local function dragOn(area, pad, apply)
+        local zone = hit(face, {
+            Position = area.Position - UDim2.fromOffset(0, pad), Size = area.Size + UDim2.fromOffset(0, pad * 2),
+            ZIndex = 56,
+        })
+        zone.InputBegan:Connect(function(input)
             if not isClick(input) then return end
             local function at(p)
                 local a, size = area.AbsolutePosition, area.AbsoluteSize
@@ -1282,9 +1312,9 @@ local function openPicker(owner, anchor, get, set, allowAlpha)
             trackDrag(at)
         end)
     end
-    dragOn(black, function(x, y) s, v = x, 1 - y end)
-    dragOn(hueBar, function(x) h = math.min(x, 0.9999) end)
-    if alphaBar then dragOn(alphaBar, function(x) alpha = 1 - x end) end
+    dragOn(sv, 0, function(x, y) s, v = x, 1 - y end)
+    dragOn(hueBar, 4, function(x) h = math.min(x, 0.9999) end)
+    if alphaBar then dragOn(alphaBar, 4, function(x) alpha = 1 - x end) end
 
     hexBox.FocusLost:Connect(function()
         local c = fromHex(hexBox.Text)
@@ -1819,6 +1849,25 @@ function Library:CreateWindow(opts)
         end
     end)
 
+    -- mouse: a modal button unlocks the cursor in first person and shift lock while the window shows,
+    -- and some games hide the cursor, so it's forced on while the menu is open
+    new("TextButton", {
+        Text = "", BackgroundTransparency = 1, Size = UDim2.fromOffset(0, 0), Modal = true, Parent = root,
+    })
+    local iconWas = nil
+    connect(RunService.RenderStepped, function()
+        if root.Visible and window.Visible then
+            if iconWas == nil then iconWas = UserInputService.MouseIconEnabled end
+            UserInputService.MouseIconEnabled = true
+        elseif iconWas ~= nil then
+            UserInputService.MouseIconEnabled = iconWas
+            iconWas = nil
+        end
+    end)
+    Library:OnUnload(function()
+        if iconWas ~= nil then UserInputService.MouseIconEnabled = iconWas end
+    end)
+
     table.insert(Library.Windows, window)
 
     if opts.Intro ~= false and Library.Animations then
@@ -2305,6 +2354,7 @@ function Panel:AddToggle(flag, opts)
         local wrap = frame({
             Size = UDim2.fromOffset(width, 0), ClipsDescendants = true, ZIndex = 50, Parent = TopGui,
         })
+        hit(wrap, { ZIndex = 50 })
         local inner = frame({
             Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, ZIndex = 50, Parent = wrap,
         })
