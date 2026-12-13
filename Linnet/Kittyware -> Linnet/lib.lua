@@ -419,7 +419,7 @@ local function viewUnits(gui)
 end
 
 function Library:SetScale(s)
-    s = math.clamp(tonumber(s) or 1, 0.5, 2)
+    s = math.clamp(tonumber(s) or 1, 0.4, 2)
     self.Scale = s
     MainScale.Scale, TopScale.Scale = pxScale(), pxScale()
 end
@@ -1121,7 +1121,26 @@ local function openPicker(owner, anchor, get, set, allowAlpha)
             TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 52, Parent = alphaFace,
         })
     end
-    local height = rowY + 22 + 12
+    -- r, g, b
+    local rgbY = rowY + 22 + 8
+    local channels = {}
+    local fieldW = (PICK_INNER - 16) / 3
+    for i, name in ipairs({ "R", "G", "B" }) do
+        local _, chFace = bordered(face, {
+            Position = UDim2.fromOffset(12 + (i - 1) * (fieldW + 8), rgbY), Size = UDim2.fromOffset(fieldW, 22),
+            ZIndex = 51,
+        }, "Field", "FieldBorder", 4)
+        text({
+            Position = UDim2.fromOffset(7, 0), Size = UDim2.fromOffset(10, 22), Text = name, FontFace = Fonts.Medium,
+            TextColor3 = Theme.Hint, ZIndex = 52, Parent = chFace,
+        })
+        channels[i] = text({
+            Class = "TextBox", Position = UDim2.fromOffset(18, 0), Size = UDim2.new(1, -24, 1, 0),
+            FontFace = Fonts.Medium, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Right,
+            ZIndex = 52, Parent = chFace,
+        })
+    end
+    local height = rgbY + 22 + 12
 
     -- knobs stay inside the rounded ends
     local function along(t) return UDim2.new(0, 3 + t * (PICK_INNER - 6), 0.5, 0) end
@@ -1137,6 +1156,9 @@ local function openPicker(owner, anchor, get, set, allowAlpha)
             alphaText.Text = math.floor((1 - alpha) * 100 + 0.5) .. "%"
         end
         if not hexBox:IsFocused() then hexBox.Text = hex(colour) end
+        for i, box in ipairs(channels) do
+            if not box:IsFocused() then box.Text = tostring(math.floor(({ colour.R, colour.G, colour.B })[i] * 255 + 0.5)) end
+        end
         set(colour, alpha)
     end
 
@@ -1161,15 +1183,27 @@ local function openPicker(owner, anchor, get, set, allowAlpha)
     dragOn(hueBar, 4, function(x) h = math.min(x, 0.9999) end)
     if alphaBar then dragOn(alphaBar, 4, function(x) alpha = 1 - x end) end
 
+    local function take(c)
+        local nh, ns, nv = c:ToHSV()
+        if ns > 0 and nv > 0 then h = nh end
+        s, v = ns, nv
+    end
     hexBox.FocusLost:Connect(function()
         local c = fromHex(hexBox.Text)
-        if c then
-            local nh, ns, nv = c:ToHSV()
-            if ns > 0 and nv > 0 then h = nh end
-            s, v = ns, nv
-        end
+        if c then take(c) end
         push()
     end)
+    for i, box in ipairs(channels) do
+        box.FocusLost:Connect(function()
+            local n = tonumber((box.Text:gsub("%D", "")))
+            if n then
+                local parts = { colour.R * 255, colour.G * 255, colour.B * 255 }
+                parts[i] = math.clamp(n, 0, 255)
+                take(rgb(parts[1], parts[2], parts[3]))
+            end
+            push()
+        end)
+    end
 
     push()
     placePopup(wrap, anchor, PICK_W, height, 6, true)
@@ -1224,6 +1258,8 @@ connect(UserInputService.InputBegan, function(input, processed)
     if Listening then
         -- clicking the chip again cancels, that's handled by the chip itself
         if key == Enum.UserInputType.MouseButton1 and inside(Listening._chip, pointer(input)) then return end
+        -- keyboard-only binds wait for a key and let mouse clicks through
+        if key and Listening.KeyboardOnly and key.EnumType == Enum.UserInputType then return end
         if key then
             local bind = Listening
             Listening = nil
@@ -1335,13 +1371,31 @@ do
         local fps = math.floor(frames / elapsed + 0.5)
         frames, elapsed = 0, 0
         if not watermark.Visible then return end
-        info.Text = Library._watermarkUser .. "   |   " .. fps .. " fps"
+        local custom = Library._watermarkText
+        if custom then
+            info.Text = (custom:gsub("{fps}", tostring(fps)):gsub("{user}", Library._watermarkUser))
+        else
+            info.Text = Library._watermarkUser .. "   |   " .. fps .. " fps"
+        end
         layout()
     end)
 end
 
 function Library:SetWatermark(on) watermark.Visible = on and true or false end
 function Library:SetWatermarkUser(name) self._watermarkUser = tostring(name) end
+-- {fps} and {user} get filled in; nil goes back to "user | fps"
+function Library:SetWatermarkText(str) self._watermarkText = str and tostring(str) or nil end
+
+local SIDES = {
+    topleft = { Vector2.new(0, 0), UDim2.fromOffset(20, 20) },
+    topright = { Vector2.new(1, 0), UDim2.new(1, -20, 0, 20) },
+    bottomleft = { Vector2.new(0, 1), UDim2.new(0, 20, 1, -20) },
+    bottomright = { Vector2.new(1, 1), UDim2.new(1, -20, 1, -20) },
+}
+function Library:SetWatermarkSide(side)
+    local spot = SIDES[tostring(side):lower():gsub("[%s_%-]", "")]
+    if spot then watermark.AnchorPoint, watermark.Position = spot[1], spot[2] end
+end
 
 -- keybind list
 local bindList = frame({
@@ -1399,6 +1453,69 @@ do
 end
 
 function Library:SetKeybindList(on) bindList.Visible = on and true or false end
+
+-- tooltips
+-- polled rather than MouseEnter, so a row still gets its tip while a button covers it
+local tips = {}
+do
+    local tip = text({
+        BackgroundTransparency = 0, TextWrapped = true, TextColor3 = Theme.Label, Visible = false, ZIndex = 95,
+        AutomaticSize = Enum.AutomaticSize.Y, Parent = TopGui,
+    })
+    paint(tip, "BackgroundColor3", "Panel")
+    corner(tip, 4)
+    stroke(tip, "PanelBorder", 1)
+    pad(tip, 8, 5, 8, 5)
+
+    -- visible all the way up, and not scrolled or clipped out of view
+    local function shownAt(obj, p)
+        local o = obj
+        while o and o:IsA("GuiObject") do
+            if not o.Visible then return false end
+            if (o == obj or o.ClipsDescendants) and not inside(o, p) then return false end
+            o = o.Parent
+        end
+        return o ~= nil and o:IsA("LayerCollector") and o.Enabled
+    end
+
+    local current, since = nil, 0
+    connect(RunService.RenderStepped, function(dt)
+        local p = pointer()
+        local found
+        local popup = Popup.current and inside(Popup.current.frame, p) and Popup.current.frame
+        for target in pairs(tips) do
+            if target.Parent == nil then
+                tips[target] = nil
+            elseif (not popup or target:IsDescendantOf(popup)) and shownAt(target, p) then
+                found = target
+                break
+            end
+        end
+        if found ~= current then
+            current, since = found, 0
+            tip.Visible = false
+        end
+        if not current then return end
+        since += dt
+        if since < 0.35 then return end
+        if not tip.Visible then
+            local str = tips[current]
+            local w = measure(str, 11).X
+            tip.Text = str
+            tip.Size = UDim2.fromOffset(math.min(w, 240) + 18, 0)
+            tip.Visible = true
+        end
+        local q = toUnits(TopGui, p) + Vector2.new(14, 18)
+        local view, size = viewUnits(TopGui), tip.AbsoluteSize / pxScale()
+        tip.Position = UDim2.fromOffset(
+            math.clamp(q.X, 4, math.max(4, view.X - size.X - 4)), math.clamp(q.Y, 4, math.max(4, view.Y - size.Y - 4)))
+    end)
+end
+
+function Library:AddTooltip(target, str)
+    if typeof(target) == "Instance" and type(str) == "string" and str ~= "" then tips[target] = str end
+    return target
+end
 
 -- window
 local Panel = {}
@@ -1638,11 +1755,38 @@ function Library:CreateWindow(opts)
 
     table.insert(Library.Windows, window)
 
-    if opts.Intro ~= false and Library.Animations then
-        window._intro = true
-        Library._introEnds = os.clock() + 2.7
+    local function reveal()
+        if opts.Intro ~= false and Library.Animations then
+            window._intro = true
+            Library._introEnds = os.clock() + 2.7
+            root.Visible = false
+            task.spawn(playIntro, window, window.Title, window.Suffix)
+        elseif window.Visible then
+            window:SetVisible(true)
+        end
+    end
+
+    -- a key locks the window (menu key and mobile button included) until it's been entered once
+    if opts.Key then
+        window._locked = true
         root.Visible = false
-        task.spawn(playIntro, window, window.Title, window.Suffix)
+        Library:KeySystem({
+            Key = opts.Key, Discord = opts.Discord,
+            Verified = function()
+                window._locked = false
+                reveal()
+            end,
+        })
+    else
+        reveal()
+    end
+
+    local touch = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+    if opts.Mobile == true or (opts.Mobile == nil and touch) then
+        task.defer(function()
+            window:FitScreen(true)
+            window:SetMobileButton(true)
+        end)
     end
     return window
 end
@@ -1651,7 +1795,7 @@ function Window:SetVisible(on)
     self.Visible = on
     local root, scale = self._root, self._rootScale
     -- the intro shows the window itself when it's done
-    if self._intro then return end
+    if self._intro or self._locked then return end
     if on then
         root.Visible = true
         scale.Scale = 0.94
@@ -1667,7 +1811,10 @@ function Window:SetVisible(on)
     end
 end
 
-function Window:Toggle() self:SetVisible(not self.Visible) end
+function Window:Toggle()
+    if self._locked then return end
+    self:SetVisible(not self.Visible)
+end
 
 function Window:SetFooter(str) self._footerText.Text = tostring(str) end
 
@@ -1693,6 +1840,8 @@ function Window:AddPage(opts)
     glyph.Frame.AnchorPoint = Vector2.new(0.5, 0.5)
     glyph.Frame.Position = UDim2.fromScale(0.5, 0.5)
     page._navButton, page._glyph = button, glyph
+    -- the nav is icons only, so the name shows on hover
+    Library:AddTooltip(button, opts.Tooltip or page.Name)
 
     button.MouseEnter:Connect(function()
         if self.Current ~= page then tween(button, { BackgroundTransparency = 0.97 }, Motion.Fast) end
@@ -1881,7 +2030,93 @@ function Panel:_row(height, opts)
         Size = UDim2.new(1, 0, 0, height), LayoutOrder = self._order, ZIndex = 6, Parent = self.Rows,
     })
     if opts and opts.Depends then Library:_depends(row, opts.Depends) end
+    if opts and opts.Tooltip then Library:AddTooltip(row, opts.Tooltip) end
     return row
+end
+
+-- multi panel: tabs in the panel header, each tab its own set of rows
+function Panel.multi(parent, opts, order)
+    local host = Panel.new(parent, opts, order)
+    local body = host.Frame
+    host.Rows:Destroy()
+    -- off-tab rows wait in here, out of the panel's automatic height
+    local stash = frame({ Size = UDim2.new(1, 0, 0, 0), Visible = false, ZIndex = 6, Parent = body })
+    local strip = frame({
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 0), Size = UDim2.fromOffset(0, 35),
+        AutomaticSize = Enum.AutomaticSize.X, ZIndex = 7, Parent = body,
+    })
+    list(strip, true, 14, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
+
+    local multi = { Frame = body, Sections = {} }
+
+    function multi:Select(section)
+        if self.Current == section then return end
+        local old = self.Current
+        self.Current = section
+        closePopup(true)
+        if old then
+            old.Rows.Parent = stash
+            old._label.TextColor3 = Theme.TabOff
+            tween(old._line, { BackgroundTransparency = 1 }, Motion.Fast)
+        end
+        section.Rows.Parent = body
+        section._label.TextColor3 = Theme.Text
+        tween(section._line, { BackgroundTransparency = 0 }, Motion.Fast)
+    end
+
+    function multi:AddSection(name)
+        if type(name) == "table" then name = name.Name or name.Title end
+        name = tostring(name or "Section")
+        local rows = frame({
+            Position = UDim2.fromOffset(0, 35), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+            ZIndex = 6, Parent = stash,
+        })
+        pad(rows, 0, 6, 0, 7)
+        list(rows)
+        local section = setmetatable({ _order = 0, Frame = body, Rows = rows, Name = name }, Panel)
+
+        local label = text({
+            Class = "TextButton", Size = UDim2.fromOffset(measure(name, 11).X + 2, 35), Text = name,
+            TextColor3 = Theme.TabOff, LayoutOrder = #self.Sections + 1, ZIndex = 7, Parent = strip,
+        })
+        local line = fill(label, "Accent", {
+            Position = UDim2.new(0, -1, 1, -2), Size = UDim2.new(1, 2, 0, 2), BackgroundTransparency = 1, ZIndex = 8,
+        })
+        corner(line, 1)
+        section._label, section._line = label, line
+        label.MouseEnter:Connect(function()
+            if self.Current ~= section then tween(label, { TextColor3 = Theme.TabOff:Lerp(Theme.Label, 0.5) }, Motion.Fast) end
+        end)
+        label.MouseLeave:Connect(function()
+            if self.Current ~= section then tween(label, { TextColor3 = Theme.TabOff }, Motion.Fast) end
+        end)
+        label.MouseButton1Click:Connect(function() self:Select(section) end)
+
+        table.insert(self.Sections, section)
+        if not self.Current then self:Select(section) end
+        return section
+    end
+
+    return multi
+end
+
+function Tab:AddMultiPanel(opts)
+    if type(opts) == "string" then opts = { Title = opts } end
+    opts = opts or {}
+    local side = opts.Side
+    local right = side == 2 or side == "Right" or side == "right"
+    self._order += 1
+    return Panel.multi(right and self.Right or self.Left, opts, self._order)
+end
+
+function Page:AddMultiPanel(opts)
+    if not self._plain then
+        assert(#self.Tabs == 0, "kittyware: a page either has tabs or panels straight on it, not both")
+        self._plain = newTab(self, self.Name, TOP_PLAIN)
+        self.Current = self._plain
+        if self.Window.Current == self then self._plain:_reveal() end
+    end
+    return self._plain:AddMultiPanel(opts)
 end
 
 local function register(flag, obj, opts)
@@ -1919,7 +2154,7 @@ local function keyChip(parent, flag, opts, padding, z)
 
     local bind = register(flag, {
         Type = "Keybind", Value = opts.Default, Mode = opts.Mode or "Toggle", Toggled = false,
-        Text = opts.Text, ShowInList = opts.ShowInList, _chip = chip,
+        Text = opts.Text, ShowInList = opts.ShowInList, KeyboardOnly = opts.KeyboardOnly, _chip = chip,
     }, opts)
     local waiting = false
 
@@ -2198,12 +2433,35 @@ function Panel:AddSlider(flag, opts)
         local t = math.clamp((p.X - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
         slider:Set(min + (max - min) * t)
     end
-    local dragging, hovered = false, false
+    -- right click or double click types a value in
+    local entry = text({
+        Class = "TextBox", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 4),
+        Size = UDim2.fromOffset(64, 20), BackgroundTransparency = 0, FontFace = Fonts.Medium, TextColor3 = Theme.Text,
+        TextXAlignment = Enum.TextXAlignment.Center, Visible = false, ZIndex = 10, Parent = row,
+    })
+    paint(entry, "BackgroundColor3", "Field")
+    corner(entry, 4)
+    stroke(entry, "Accent", 1)
+    local function typeIn()
+        entry.Text = tostring(slider.Value)
+        entry.Visible, value.Visible = true, false
+        entry:CaptureFocus()
+    end
+    entry.FocusLost:Connect(function()
+        local n = tonumber((entry.Text:gsub("[^%d%.%-]", "")))
+        if n then slider:Set(n) end
+        entry.Visible, value.Visible = false, true
+    end)
+    clicker.MouseButton2Click:Connect(typeIn)
+
+    local dragging, hovered, lastClick = false, false, 0
     local function showKnob() tween(knob, { BackgroundTransparency = (dragging or hovered) and 0 or 1 }, Motion.Fast) end
     clicker.MouseEnter:Connect(function() hovered = true showKnob() end)
     clicker.MouseLeave:Connect(function() hovered = false showKnob() end)
     clicker.InputBegan:Connect(function(input)
         if not isClick(input) then return end
+        if os.clock() - lastClick < 0.3 then return typeIn() end
+        lastClick = os.clock()
         dragging = true
         showKnob()
         at(pointer(input))
@@ -2302,12 +2560,18 @@ function Panel:AddDropdown(flag, opts)
         Type = "Dropdown", Values = opts.Values or {}, Multi = opts.Multi,
     }, opts)
 
+    -- Action: a list of things to do, nothing stays picked and the box keeps its placeholder
+    local action = opts.Action
+    if action then dropdown.NoSave = true end
+
     local function selected(v)
+        if action then return false end
         if dropdown.Multi then return table.find(dropdown.Value, v) ~= nil end
         return dropdown.Value == v
     end
 
     local function display()
+        if action then return opts.Placeholder or "Select..." end
         if not dropdown.Multi then return dropdown.Value and tostring(dropdown.Value) or "None" end
         local parts = {}
         for _, v in ipairs(dropdown.Values) do
@@ -2353,6 +2617,7 @@ function Panel:AddDropdown(flag, opts)
             KeepOpen = dropdown.Multi,
             OnClose = function() setOpen(false) end,
             Pick = function(v)
+                if action then return dropdown:_fire(v) end
                 if not dropdown.Multi then return dropdown:Set(v) end
                 local picked = table.clone(dropdown.Value)
                 local at = table.find(picked, v)
@@ -2364,6 +2629,12 @@ function Panel:AddDropdown(flag, opts)
 
     dropdown:Set(opts.Default or (opts.Multi and {} or dropdown.Values[1]), true)
     return dropdown
+end
+
+function Panel:AddButtonBox(flag, opts)
+    flag, opts = args(flag, opts)
+    opts.Action = true
+    return self:AddDropdown(flag, opts)
 end
 
 -- keybind / colour rows
@@ -2554,25 +2825,34 @@ local function cleanName(name)
     return name
 end
 
-function Library:SaveConfig(name)
-    name = cleanName(name)
-    if name == "" then return false, "give the config a name first" end
+function Library:Snapshot()
     local data = {}
     for flag, option in pairs(self.Options) do
         if option.Save and not option.NoSave then data[flag] = option:Save() end
     end
-    if not writeJson(configPath(name), data) then return false, "this executor can't write files" end
+    return data
+end
+
+function Library:Apply(data)
+    if type(data) ~= "table" then return false end
+    for flag, value in pairs(data) do
+        local option = self.Options[flag]
+        if option and option.Load and not option.NoSave then pcall(option.Load, option, value) end
+    end
+    return true
+end
+
+function Library:SaveConfig(name)
+    name = cleanName(name)
+    if name == "" then return false, "give the config a name first" end
+    if not writeJson(configPath(name), self:Snapshot()) then return false, "this executor can't write files" end
     return true
 end
 
 function Library:LoadConfig(name)
     local data = readJson(configPath(cleanName(name)))
     if not data then return false, "couldn't read that config" end
-    for flag, value in pairs(data) do
-        local option = self.Options[flag]
-        if option and option.Load and not option.NoSave then pcall(option.Load, option, value) end
-    end
-    return true
+    return self:Apply(data)
 end
 
 function Library:DeleteConfig(name)
@@ -2847,6 +3127,826 @@ function Window:AddSettings(opts)
     end })
 
     return configs, settings
+end
+
+-- cards
+-- the key prompt and the loader: the window's header on a small card, faded as one through a canvas group
+local function makeCard(width, height, subtitle)
+    local holder = frame({
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(width, height),
+        Visible = false, ZIndex = 85, Parent = TopGui,
+    })
+    shadow(holder)
+    local shade = holder:FindFirstChildWhichIsA("ImageLabel")
+    local scale = new("UIScale", { Parent = holder })
+    local group = new("CanvasGroup", { Size = UDim2.fromScale(1, 1), BorderSizePixel = 0, ZIndex = 85, Parent = holder })
+    paint(group, "BackgroundColor3", "Body")
+    corner(group, 8)
+    hit(group, { ZIndex = 85 })
+    new("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.fromOffset(0, 0), Modal = true, Parent = group })
+
+    fill(group, "Header", { Size = UDim2.new(1, 0, 0, HEADER_H), ZIndex = 86 })
+    fill(group, "Divider", { Position = UDim2.fromOffset(0, HEADER_H), Size = UDim2.new(1, 0, 0, 1), ZIndex = 86 })
+    local logo = icon(group, "cat", 18, "Accent", 2, 87)
+    logo.Frame.Position = UDim2.fromOffset(15, 14)
+    local brand = text({
+        Position = UDim2.fromOffset(42, 0), Size = UDim2.new(1, -60, 0, HEADER_H), RichText = true,
+        FontFace = Fonts.Medium, TextSize = 13, TextColor3 = Theme.Text, ZIndex = 87, Parent = group,
+    })
+    paint(brand, "Text", brandText("Kitty", "ware"))
+    text({
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 0), Size = UDim2.new(0.5, 0, 0, HEADER_H),
+        Text = subtitle or "", TextColor3 = Theme.Hint, TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 87,
+        Parent = group,
+    })
+
+    local grip = hit(group, { Size = UDim2.new(1, 0, 0, HEADER_H), ZIndex = 88 })
+    grip.InputBegan:Connect(function(input)
+        if not isClick(input) then return end
+        local start, from = pointer(input), holder.Position
+        trackDrag(function(p)
+            local d = (p - start) / pxScale()
+            holder.Position = UDim2.new(from.X.Scale, from.X.Offset + d.X, from.Y.Scale, from.Y.Offset + d.Y)
+        end)
+    end)
+
+    local obj = { Frame = holder, Group = group, Closed = false }
+    function obj:Show()
+        if self.Closed then return end
+        holder.Visible = true
+        group.GroupTransparency, scale.Scale = 1, 0.94
+        tween(group, { GroupTransparency = 0 }, Motion.Slow)
+        tween(scale, { Scale = 1 }, Motion.Slow)
+    end
+    function obj:Close(dx)
+        if self.Closed then return end
+        self.Closed = true
+        tween(group, { GroupTransparency = 1 }, Motion.Slow)
+        if shade then tween(shade, { ImageTransparency = 1 }, Motion.Slow) end
+        if dx then tween(holder, { Position = holder.Position + UDim2.fromOffset(dx, 0) }, Motion.Slow) end
+        task.delay(Motion.Slow + 0.05, function() holder:Destroy() end)
+    end
+    return obj
+end
+
+local function cardLine(group, y, label, value)
+    text({
+        Position = UDim2.fromOffset(16, y), Size = UDim2.new(0.5, -16, 0, 18), Text = label, TextColor3 = Theme.Note,
+        ZIndex = 87, Parent = group,
+    })
+    return text({
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, y), Size = UDim2.new(0.5, 0, 0, 18),
+        Text = value, FontFace = Fonts.Medium, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Right,
+        TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 87, Parent = group,
+    })
+end
+
+local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+
+-- key system
+-- Key is a string, a list of strings, or a function that gets the typed key and returns true
+local function keyMatches(rule, key)
+    if key == "" then return false end
+    if type(rule) == "function" then
+        local ok, res = pcall(rule, key)
+        return ok and res == true
+    end
+    if type(rule) == "table" then return table.find(rule, key) ~= nil end
+    return key == tostring(rule)
+end
+
+function Library:KeySystem(opts)
+    opts = opts or {}
+    local rule, discord = opts.Key, tostring(opts.Discord or "")
+    local done = false
+    local function pass(key)
+        if done then return end
+        done = true
+        if canFile then
+            pcall(function()
+                ensureFolder(Library.Folder)
+                writefile(Library.Folder .. "/key.txt", key)
+            end)
+        end
+        safe(opts.Verified, key)
+    end
+
+    -- a key that worked last time skips the prompt; the old lib's files count too
+    if canFile then
+        for _, path in ipairs({ self.Folder .. "/key.txt", "KittyWare/key.txt", "kittyware_key.txt" }) do
+            local ok, saved = pcall(function() return isfile(path) and readfile(path) end)
+            if ok and type(saved) == "string" and keyMatches(rule, trim(saved)) then
+                pass(trim(saved))
+                return
+            end
+        end
+    end
+
+    local c = makeCard(320, 214, "key system")
+    local g = c.Group
+    text({
+        Position = UDim2.fromOffset(16, 56), Size = UDim2.new(1, -32, 0, 16),
+        Text = opts.Note or (discord ~= "" and "Join the Discord for a key" or "Enter your key"),
+        TextColor3 = Theme.Note, ZIndex = 87, Parent = g,
+    })
+    local link = text({
+        Class = "TextButton", Position = UDim2.fromOffset(16, 74), Size = UDim2.new(1, -32, 0, 16), Text = discord,
+        FontFace = Fonts.Medium, ZIndex = 87, Parent = g,
+    })
+    paint(link, "TextColor3", "Accent")
+
+    local edge, face = bordered(g, {
+        Position = UDim2.fromOffset(16, 100), Size = UDim2.new(1, -32, 0, 30), ZIndex = 87,
+    }, "Field", "FieldBorder", 4)
+    local box = text({
+        Class = "TextBox", Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 1, 0),
+        PlaceholderText = "Paste your key", PlaceholderColor3 = Theme.Hint, TextColor3 = Theme.Text,
+        ClipsDescendants = true, ZIndex = 88, Parent = face,
+    })
+    local status = text({
+        Position = UDim2.fromOffset(16, 182), Size = UDim2.new(1, -32, 0, 18), TextXAlignment = Enum.TextXAlignment.Center,
+        ZIndex = 87, Parent = g,
+    })
+    local function say(str, key)
+        status.Text = str
+        paint(status, "TextColor3", key)
+    end
+
+    local function copy()
+        local clip = setclipboard or toclipboard
+        if clip and pcall(clip, discord) then
+            say("Discord link copied", "Accent")
+        else
+            say("Join: " .. discord, "Note")
+        end
+    end
+    local function verify()
+        if done or c.Closed then return end
+        local key = trim(box.Text)
+        if keyMatches(rule, key) then
+            say("Key accepted, loading...", "Health")
+            task.delay(0.4, function()
+                c:Close()
+                pass(key)
+            end)
+        else
+            say(key == "" and "Paste a key first" or "Invalid key, get one in the Discord", "Danger")
+            box.Text = ""
+        end
+    end
+
+    local half = (320 - 32 - 8) / 2
+    makeButton(g, { Text = "Copy Discord", Callback = copy, Disabled = discord == "" }, {
+        Position = UDim2.fromOffset(16, 140), Size = UDim2.fromOffset(half, 30), ZIndex = 87,
+    })
+    makeButton(g, { Text = "Check key", Icon = "check", Style = "Accent", Callback = verify }, {
+        Position = UDim2.fromOffset(16 + half + 8, 140), Size = UDim2.fromOffset(half, 30), ZIndex = 87,
+    })
+    link.MouseButton1Click:Connect(copy)
+    box.Focused:Connect(function() paint(edge, "BackgroundColor3", "Accent") end)
+    box.FocusLost:Connect(function(enter)
+        paint(edge, "BackgroundColor3", "FieldBorder")
+        if enter then verify() end
+    end)
+    c:Show()
+end
+
+-- loader
+function Library:Loader(opts)
+    opts = opts or {}
+    local c = makeCard(300, 160, opts.Title or "loader")
+    local g = c.Group
+    cardLine(g, 58, "Script", tostring(opts.Script or "Universal"))
+    cardLine(g, 80, "User", LocalPlayer.Name)
+
+    local half = (300 - 32 - 8) / 2
+    makeButton(g, { Text = "Close", Callback = function()
+        c:Close(-60)
+        safe(opts.OnClose)
+    end }, { Position = UDim2.fromOffset(16, 112), Size = UDim2.fromOffset(half, 30), ZIndex = 87 })
+    makeButton(g, { Text = "Login", Icon = "check", Style = "Accent", Callback = function()
+        c:Close(60)
+        safe(opts.OnLogin)
+    end }, { Position = UDim2.fromOffset(16 + half + 8, 112), Size = UDim2.fromOffset(half, 30), ZIndex = 87 })
+
+    if not opts.Hidden then c:Show() end
+    return c
+end
+
+-- mobile
+function Window:FitScreen(on)
+    self._fit = on ~= false
+    if not self._fit then
+        Library:SetScale(1)
+        self._root.Position = UDim2.fromScale(0.5, 0.5)
+        return
+    end
+    local view = MainGui.AbsoluteSize
+    if view.X < 1 then return end
+    local s = math.min((view.X - 30) / WIN_W, (view.Y - 30) / WIN_H) / Library.BaseScale
+    Library:SetScale(math.min(s, 1))
+    self._root.Position = UDim2.fromScale(0.5, 0.5)
+    if not self._fitHooked then
+        self._fitHooked = true
+        connect(MainGui:GetPropertyChangedSignal("AbsoluteSize"), function()
+            if self._fit then self:FitScreen(true) end
+        end)
+    end
+end
+
+-- a round button to open and close the menu on touch screens; drag it to move it
+function Window:SetMobileButton(on)
+    if self._mobile then
+        self._mobile.Visible = on and true or false
+        return
+    end
+    if not on then return end
+    local button = hit(TopGui, {
+        Position = UDim2.new(0, 16, 0.45, 0), Size = UDim2.fromOffset(44, 44), BackgroundTransparency = 0, ZIndex = 75,
+    })
+    paint(button, "BackgroundColor3", "Panel")
+    corner(button, FULL)
+    stroke(button, "PanelBorder", 1)
+    local mark = icon(button, "cat", 20, "Accent", 2, 76).Frame
+    mark.AnchorPoint = Vector2.new(0.5, 0.5)
+    mark.Position = UDim2.fromScale(0.5, 0.5)
+
+    button.InputBegan:Connect(function(input)
+        if not isClick(input) then return end
+        local start, from, moved = pointer(input), button.Position, false
+        trackDrag(function(p)
+            local d = (p - start) / pxScale()
+            if d.Magnitude > 6 then moved = true end
+            if moved then
+                button.Position = UDim2.new(from.X.Scale, from.X.Offset + d.X, from.Y.Scale, from.Y.Offset + d.Y)
+            end
+        end, function()
+            if not moved then self:Toggle() end
+        end)
+    end)
+    self._mobile = button
+end
+
+-- font and text size, for everything on screen and everything made after
+do
+    local family, shift = FAMILY, 0
+
+    local function restyle(d)
+        if not (d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox")) then return end
+        local f = d.FontFace
+        if f.Family ~= family then d.FontFace = Font.new(family, f.Weight, f.Style) end
+        local base = d:GetAttribute("kwSize")
+        if shift ~= 0 or base then
+            base = base or d.TextSize
+            d:SetAttribute("kwSize", base)
+            d.TextSize = base + shift
+        end
+    end
+    local function all()
+        for _, gui in ipairs({ MainGui, TopGui }) do
+            for _, d in ipairs(gui:GetDescendants()) do restyle(d) end
+        end
+    end
+    for _, gui in ipairs({ MainGui, TopGui }) do
+        connect(gui.DescendantAdded, function(d)
+            if family ~= FAMILY or shift ~= 0 then restyle(d) end
+        end)
+    end
+
+    -- an Enum.Font, a font name, a Font, or nil for inter again
+    function Library:SetFont(font)
+        local ok, f = pcall(function()
+            if font == nil then return Font.new(FAMILY) end
+            if typeof(font) == "Font" then return font end
+            if typeof(font) == "EnumItem" then return Font.fromEnum(font) end
+            local found, enum = pcall(function() return Enum.Font[font] end)
+            if found and enum then return Font.fromEnum(enum) end
+            return Font.new(tostring(font))
+        end)
+        if not ok or not f then return end
+        family = f.Family
+        Fonts.Regular = Font.new(family, Enum.FontWeight.Regular)
+        Fonts.Medium = Font.new(family, Enum.FontWeight.Medium)
+        Fonts.Semibold = Font.new(family, Enum.FontWeight.SemiBold)
+        all()
+    end
+
+    -- 12 is the stock size; everything moves up or down by the difference
+    function Library:SetTextSize(size)
+        shift = math.floor((tonumber(size) or 12) - 12 + 0.5)
+        all()
+    end
+end
+
+-- config loader
+-- the configs in one folder as a list, with load / delete / save / create under it
+function Panel:AddConfigLoader(opts)
+    opts = opts or {}
+    local folder = opts.Folder or (Library.Folder .. "/configs")
+    local ext = opts.Extension or ".json"
+    local save = opts.Save or function(path) return writeJson(path, Library:Snapshot()) end
+    local load = opts.Load or function(path) return Library:Apply(readJson(path)) end
+    local function pathOf(name) return folder .. "/" .. name .. ext end
+
+    local function names()
+        local out = {}
+        if not (canFile and listfiles and isfolder and isfolder(folder)) then return out end
+        local pattern = "([^/]+)" .. ext:gsub("%p", "%%%0") .. "$"
+        for _, file in ipairs(listfiles(folder)) do
+            local name = file:gsub("\\", "/"):match(pattern)
+            if name then table.insert(out, name) end
+        end
+        table.sort(out)
+        return out
+    end
+
+    local entries = self:_row(0, opts)
+    entries.AutomaticSize = Enum.AutomaticSize.Y
+    list(entries)
+    local empty = self:AddLabel("No configs yet.")
+    local nameInput = self:AddInput({ Placeholder = "Config name", Icon = "save", NoSave = true })
+    local selected
+
+    local refresh
+    local function rowFor(name, order)
+        local row = hit(entries, { Size = UDim2.new(1, 0, 0, 28), LayoutOrder = order, ZIndex = 7 })
+        local tint = fill(row, "Accent", {
+            Position = UDim2.fromOffset(6, 2), Size = UDim2.new(1, -12, 1, -4),
+            BackgroundTransparency = name == selected and 0.9 or 1, ZIndex = 7,
+        })
+        corner(tint, 4)
+        local caption = text({
+            Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0), Text = name, ZIndex = 8, Parent = row,
+        })
+        paint(caption, "TextColor3", name == selected and "Accent" or "Label")
+        row.MouseButton1Click:Connect(function()
+            selected = name
+            nameInput:Set(name, true)
+            refresh()
+        end)
+    end
+
+    refresh = function()
+        for _, child in ipairs(entries:GetChildren()) do
+            if child:IsA("GuiObject") then child:Destroy() end
+        end
+        local found = names()
+        if selected and not table.find(found, selected) then selected = nil end
+        for i, name in ipairs(found) do rowFor(name, i) end
+        empty:SetVisible(#found == 0)
+    end
+
+    local function write(name)
+        ensureFolder(folder)
+        local ok, err = pcall(save, pathOf(name))
+        if ok and err ~= false then
+            selected = name
+            Library:Notify("Saved " .. name)
+        else
+            Library:Notify("Couldn't save " .. name)
+        end
+        refresh()
+    end
+
+    self:AddButtons({
+        { Text = "Load", Icon = "download", Callback = function()
+            if not selected then return Library:Notify("Pick a config first") end
+            local ok, res = pcall(load, pathOf(selected))
+            if ok and res ~= false then
+                Library:Notify("Loaded " .. selected)
+                safe(opts.Callback, selected)
+            else
+                Library:Notify("Couldn't load " .. selected)
+            end
+        end },
+        { Text = "Delete", Icon = "trash", Callback = function()
+            if not selected then return Library:Notify("Pick a config first") end
+            if canFile and delfile and pcall(delfile, pathOf(selected)) then
+                Library:Notify("Deleted " .. selected)
+                selected = nil
+                nameInput:Set("", true)
+            end
+            refresh()
+        end },
+    })
+    self:AddButtons({
+        { Text = "Save", Icon = "save", Callback = function()
+            if not selected then return Library:Notify("Pick a config to save over") end
+            write(selected)
+        end },
+        { Text = "Create", Icon = "folder", Style = "Accent", Callback = function()
+            local name = cleanName(nameInput.Value)
+            if #name < 1 or #name > 30 then return Library:Notify("Name it first, up to 30 letters") end
+            write(name)
+        end },
+    })
+    self:AddButton({ Text = "Refresh", Icon = "refresh", Callback = function() refresh() end })
+    refresh()
+    return { Refresh = refresh }
+end
+
+-- old api
+-- the lowercase calls from the first kittyware lib (library:new, window:page, page:section,
+-- section:toggle and the rest) built on this one, so scripts written for it run as they are
+do
+    local Old, OldPage, OldMulti, OldSection = {}, {}, {}, {}
+    OldPage.__index, OldMulti.__index, OldSection.__index = OldPage, OldMulti, OldSection
+
+    -- the old lib took every spelling of every option (name, Name, pagename, PageName...), so match on lowercase
+    local function lower(props)
+        local out = {}
+        for k, v in pairs(type(props) == "table" and props or {}) do out[tostring(k):lower()] = v end
+        return out
+    end
+    local function pick(p, ...)
+        for _, k in ipairs({ ... }) do
+            if p[k] ~= nil then return p[k] end
+        end
+        return nil
+    end
+    local function nameOf(p, fallback)
+        return tostring(pick(p, "name", "page", "pagename") or fallback)
+    end
+    local function callbackOf(p, ...)
+        local fn = pick(p, "callback", ...)
+        return type(fn) == "function" and fn or function() end
+    end
+    local function sideOf(p)
+        local side = tostring(pick(p, "side", "sectionside") or "left"):lower()
+        return side == "right" and 2 or 1
+    end
+    local function toKey(key)
+        if type(key) == "table" and key[1] and key[2] then
+            local ok, enum = pcall(function() return Enum[key[1]][key[2]] end)
+            return ok and enum or nil
+        end
+        return typeof(key) == "EnumItem" and key or nil
+    end
+    local function keyInfo(key)
+        if not key then return { nil, nil } end
+        return { key.EnumType == Enum.KeyCode and "KeyCode" or "UserInputType", key.Name }
+    end
+
+    -- pages without an icon get one from their name
+    local NAME_ICONS = {
+        { "aim", "crosshair" }, { "combat", "crosshair" }, { "rage", "crosshair" }, { "legit", "crosshair" },
+        { "visual", "eye" }, { "esp", "eye" }, { "render", "eye" }, { "world", "globe" }, { "player", "user" },
+        { "local", "user" }, { "move", "sliders" }, { "config", "folder" }, { "setting", "settings" },
+        { "home", "cat" }, { "main", "cat" }, { "misc", "layers" },
+    }
+    local function iconFor(name)
+        local n = name:lower()
+        for _, pair in ipairs(NAME_ICONS) do
+            if n:find(pair[1], 1, true) then return pair[2] end
+        end
+        return "layers"
+    end
+
+    -- window
+    local LIVE = {
+        toggled = function(self) return self.window.Visible end,
+        key = function() return Library.MenuKey end,
+        destroyed = function() return Library.Unloaded end,
+        keyverified = function(self) return not self.window._locked end,
+        theme = function() return { accent = Theme.Accent } end,
+    }
+    Old.__index = function(self, k)
+        if LIVE[k] then return LIVE[k](self) end
+        return Old[k]
+    end
+
+    function Library:new(props)
+        local p = lower(props)
+        local name = tostring(pick(p, "name", "uiname", "username") or "Kittyware")
+        local accent = pick(p, "color", "maincolor", "accent")
+        if typeof(accent) == "Color3" then Library:SetAccent(accent) end
+        local key = pick(p, "key", "correctkey", "truekey", "licensekey")
+
+        -- "kittyware ..." keeps the two-tone name, anything else is shown as it is
+        local title, suffix = name, ""
+        if name:lower():sub(1, 9) == "kittyware" then title, suffix = name:sub(1, 5), name:sub(6) end
+
+        local window = Library:CreateWindow({
+            Title = title, Suffix = suffix, Footer = pick(p, "footer"), Intro = pick(p, "intro"),
+            Key = type(key) == "string" and key ~= "" and key or nil,
+            Discord = pick(p, "discord", "invite", "discordlink") or "",
+        })
+        local font, size = pick(p, "font"), pick(p, "textsize")
+        if font then Library:SetFont(font) end
+        if size then Library:SetTextSize(size) end
+
+        return setmetatable({
+            window = window, screen = MainGui, pages = {}, pointers = {}, labels = {},
+            connections = Library._conns, x = true, y = true,
+            isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled,
+        }, Old)
+    end
+
+    function Old:toggle()
+        local window = self.window
+        if self.x == false and self.y == false and not window._locked and not window._intro then
+            window.Visible = not window.Visible
+            window._root.Visible = window.Visible
+            if not window.Visible then closePopup(true) end
+            return
+        end
+        window:Toggle()
+    end
+
+    function Old:optimizemobile(on) self.window:FitScreen(on ~= false) end
+    function Old:togglemobilebutton(on) self.window:SetMobileButton(on) end
+    function Old:destroy() Library:Unload() end
+    function Old:closewindows() closePopup(true) end
+    function Old:settoggle(side, on) if side == "x" then self.x = on else self.y = on end end
+    function Old:setfont(font) Library:SetFont(font) end
+    function Old:settextsize(size) Library:SetTextSize(size) end
+
+    function Old:settheme(name, color)
+        if tostring(name):lower() == "accent" then return Library:SetAccent(color) end
+        if Theme[name] ~= nil then Library:SetTheme({ [name] = color }) end
+    end
+
+    function Old:setkey(key)
+        key = toKey(key)
+        if not key then return end
+        local chip = Library.Options.ui_menu_key
+        if chip then chip:SetKey(key) else Library.MenuKey = key end
+    end
+
+    function Old:watermark()
+        local wm = {}
+        function wm:update(content)
+            local parts = {}
+            for k, v in pairs(content or {}) do table.insert(parts, tostring(k) .. ": " .. tostring(v)) end
+            Library:SetWatermarkText(table.concat(parts, "   "))
+        end
+        function wm:updateside(side) Library:SetWatermarkSide(side) end
+        function wm:toggle(on) Library:SetWatermark(on) end
+        return wm
+    end
+
+    function Old:loader(props)
+        local p = lower(props)
+        local c = Library:Loader({
+            Title = pick(p, "name", "loadername"), Script = pick(p, "scriptname"), Hidden = true,
+            OnClose = callbackOf(p, "close", "closecallback"), OnLogin = callbackOf(p, "login", "logincallback"),
+        })
+        return { outline = c.Frame, toggle = function() c:Show() end }
+    end
+
+    -- configs: page pointer -> section pointer -> element pointer -> value, same as the old files.
+    -- multi sections nest one level deeper, which the old lib dropped on the floor
+    local function collect(tree)
+        local out = {}
+        for k, v in pairs(tree) do
+            if type(v) == "table" and type(v.set) == "function" then
+                local cur = v.current
+                if typeof(cur) == "Color3" then cur = { cur.R, cur.G, cur.B } end
+                out[k] = cur
+            elseif type(v) == "table" then
+                out[k] = collect(v)
+            end
+        end
+        return out
+    end
+    local function spread(tree, data)
+        for k, v in pairs(data) do
+            local node = tree[k]
+            if type(node) == "table" and type(node.set) == "function" then
+                if v ~= nil then pcall(node.set, node, v) end
+            elseif type(node) == "table" and type(v) == "table" then
+                spread(node, v)
+            end
+        end
+    end
+
+    function Old:saveconfig() return HttpService:JSONEncode(collect(self.pointers)) end
+
+    function Old:loadconfig(path)
+        if type(path) ~= "string" or path == "" then return false, "Config path is empty" end
+        local ok, contents = pcall(readfile, path)
+        if not ok or type(contents) ~= "string" or contents == "" then return false, "Config file is missing or empty" end
+        local decoded
+        ok, decoded = pcall(HttpService.JSONDecode, HttpService, contents)
+        if not ok or type(decoded) ~= "table" then return false, "Config file contains invalid JSON" end
+        spread(self.pointers, decoded)
+        return true, contents
+    end
+
+    -- pages and sections
+    local function point(owner, p, obj)
+        local ptr = pick(p, "pointer", "pointername")
+        if ptr and owner.pointers then owner.pointers[tostring(ptr)] = obj end
+        return obj
+    end
+
+    function Old:page(props)
+        local p = lower(props)
+        local name = nameOf(p, "page")
+        local page = self.window:AddPage({ Name = name, Icon = pick(p, "icon") or iconFor(name), Tooltip = pick(p, "tooltip") })
+        local op = setmetatable({ library = self, native = page, name = name, pointers = {} }, OldPage)
+        table.insert(self.pages, op)
+        point(self, p, op.pointers)
+        return op
+    end
+
+    function OldPage:openpage() self.library.window:SelectPage(self.native) end
+
+    function OldPage:section(props)
+        local p = lower(props)
+        local panel = self.native:AddPanel({ Title = nameOf(p, "section"), Side = sideOf(p) })
+        local sec = setmetatable({ library = self.library, native = panel, pointers = {} }, OldSection)
+        point(self, p, sec.pointers)
+        return sec
+    end
+
+    function OldPage:multisection(props)
+        local p = lower(props)
+        local multi = self.native:AddMultiPanel({ Title = nameOf(p, "section"), Side = sideOf(p) })
+        local om = setmetatable({ library = self.library, native = multi, pointers = {} }, OldMulti)
+        point(self, p, om.pointers)
+        return om
+    end
+
+    function OldMulti:section(props)
+        local p = lower(props)
+        local section = self.native:AddSection(nameOf(p, "section"))
+        Library:AddTooltip(section._label, pick(p, "tooltip"))
+        local sec = setmetatable({ library = self.library, native = section, pointers = {} }, OldSection)
+        point(self, p, sec.pointers)
+        return sec
+    end
+
+    -- elements: each one keeps .current and :set like before
+    local function element(section, p, current)
+        return point(section, p, { library = section.library, current = current })
+    end
+
+    function OldSection:toggle(props)
+        local p = lower(props)
+        local cb = callbackOf(p)
+        local def = pick(p, "def", "default", "toggle", "toggled") and true or false
+        local e = element(self, p, def)
+        local native = self.native:AddToggle({
+            Text = nameOf(p, "toggle"), Tooltip = pick(p, "tooltip"),
+            Callback = function(v) e.current = v cb(v) end,
+        })
+        native:Set(def, true)
+        e.native = native
+        function e:set(v) if v ~= nil then native:Set(v) end end
+        return e
+    end
+
+    function OldSection:button(props)
+        local p = lower(props)
+        local native = self.native:AddButton({
+            Text = tostring(pick(p, "name") or "button"), Tooltip = pick(p, "tooltip"), Callback = callbackOf(p),
+        })
+        return { library = self.library, native = native }
+    end
+
+    function OldSection:slider(props)
+        local p = lower(props)
+        local cb = callbackOf(p)
+        local min, max = tonumber(pick(p, "min", "minimum")) or 0, tonumber(pick(p, "max", "maximum")) or 100
+        local places = tonumber(pick(p, "rounding", "round", "decimals"))
+        local step = places and places > 0 and 10 ^ -places or 1
+        local def = math.clamp(tonumber(pick(p, "def", "default")) or 0, min, max)
+        local e = element(self, p, def)
+        e.min, e.max = min, max
+        local native = self.native:AddSlider({
+            Text = nameOf(p, "slider"), Min = min, Max = max, Step = step, Default = def,
+            Suffix = tostring(pick(p, "measurement", "digit", "calc") or ""), Tooltip = pick(p, "tooltip"),
+            Callback = function(v) e.current = v cb(v) end,
+        })
+        e.current, e.native = native.Value, native
+        function e:set(v) native:Set(tonumber(v) or min) end
+        return e
+    end
+
+    function OldSection:dropdown(props)
+        local p = lower(props)
+        local cb = callbackOf(p)
+        local options = pick(p, "options", "settings") or {}
+        local def = pick(p, "def", "default")
+        local e = element(self, p, def)
+        e.options = options
+        local native = self.native:AddDropdown({
+            Text = nameOf(p, "dropdown"), Values = options, Default = def ~= "" and def or nil,
+            Tooltip = pick(p, "tooltip"), Callback = function(v) e.current = v cb(v) end,
+        })
+        e.current, e.native = native.Value, native
+        function e:set(v) if table.find(options, v) then native:Set(v) end end
+        return e
+    end
+
+    function OldSection:buttonbox(props)
+        local p = lower(props)
+        local cb = callbackOf(p)
+        local options = pick(p, "options", "settings") or {}
+        local e = element(self, p, pick(p, "def", "default") or "")
+        e.options = options
+        e.native = self.native:AddButtonBox({
+            Text = nameOf(p, "buttonbox"), Values = options, Tooltip = pick(p, "tooltip"),
+            Callback = function(v) e.current = v cb(v) end,
+        })
+        function e:set(v)
+            if not table.find(options, v) then return end
+            e.current = tostring(v)
+            cb(e.current)
+        end
+        return e
+    end
+
+    function OldSection:multibox(props)
+        local p = lower(props)
+        local cb = callbackOf(p)
+        local options = pick(p, "options", "settings") or {}
+        local def = pick(p, "def", "default") or {}
+        local e = element(self, p, def)
+        e.options = options
+        local native = self.native:AddDropdown({
+            Text = nameOf(p, "multibox"), Values = options, Multi = true, Default = def, Tooltip = pick(p, "tooltip"),
+            Callback = function(v) e.current = v cb(v) end,
+        })
+        e.current, e.native = native.Value, native
+        function e:set(v) if type(v) == "table" then native:Set(v) end end
+        return e
+    end
+
+    function OldSection:textbox(props)
+        local p = lower(props)
+        local cb = callbackOf(p)
+        local def = tostring(pick(p, "def", "default") or "")
+        local e = element(self, p, def)
+        local native = self.native:AddInput({
+            Text = nameOf(p, "textbox"), Default = def, Placeholder = pick(p, "placeholder", "placeholdertext") or "",
+            Finished = true, Tooltip = pick(p, "tooltip"), Callback = function(v) e.current = v cb(v) end,
+        })
+        e.native, e.tbox = native, native.Box
+        function e:set(v) native:Set(v) end
+        return e
+    end
+
+    function OldSection:keybind(props)
+        local p = lower(props)
+        local cb = callbackOf(p)
+        local changed = pick(p, "changecallback")
+        local def = toKey(pick(p, "def", "default"))
+        local e = element(self, p, keyInfo(def))
+        local native
+        native = self.native:AddKeybind({
+            Text = nameOf(p, "keybind"), Default = def, Modes = false, Tooltip = pick(p, "tooltip"),
+            KeyboardOnly = (pick(p, "allowed") or 1) ~= 1,
+            Pressed = function() cb(native.Value) end,
+            Callback = function(key)
+                e.current = keyInfo(key)
+                if type(changed) == "function" then changed(key) end
+            end,
+        })
+        e.native = native
+        function e:set(key)
+            key = toKey(key)
+            if key then native:SetKey(key) end
+        end
+        return e
+    end
+
+    function OldSection:colorpicker(props)
+        local p = lower(props)
+        local cb = callbackOf(p)
+        local def = pick(p, "def", "default")
+        def = typeof(def) == "Color3" and def or Color3.new(1, 1, 1)
+        local e = element(self, p, def)
+        local native = self.native:AddColor({
+            Text = tostring(pick(p, "name") or "colorpicker"), Default = def, Tooltip = pick(p, "tooltip"),
+            Callback = function(c) e.current = c cb(c) end,
+        })
+        e.native = native
+        function e:set(c)
+            if type(c) == "table" then c = Color3.new(tonumber(c[1]) or 0, tonumber(c[2]) or 0, tonumber(c[3]) or 0) end
+            if typeof(c) == "Color3" then native:Set(c) end
+        end
+        return e
+    end
+
+    function OldSection:configloader(props)
+        local p = lower(props)
+        local lib, cb = self.library, pick(p, "callback")
+        local native = self.native:AddConfigLoader({
+            Folder = tostring(pick(p, "folder") or (Library.Folder .. "/configs")), Extension = ".cfg",
+            Save = function(path)
+                writefile(path, lib:saveconfig())
+                return true
+            end,
+            Load = function(path)
+                local ok, contents = lib:loadconfig(path)
+                if ok and type(cb) == "function" then cb(contents) end
+                return ok
+            end,
+        })
+        return { library = lib, native = native }
+    end
 end
 
 return Library
