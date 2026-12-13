@@ -94,7 +94,9 @@ local function derive()
 end
 derive()
 
-local painted = setmetatable({}, { __mode = "k" })
+-- a strong table on purpose: roblox can collect the lua handle of an instance nothing in lua points at
+-- while the instance is still on screen, so a weak one quietly drops the logo, glow rows and so on
+local painted = {}
 
 local function paint(inst, prop, key)
     painted[inst] = painted[inst] or {}
@@ -107,8 +109,12 @@ function Library:SetTheme(changes)
     for k, v in pairs(changes) do Theme[k] = v end
     derive()
     for inst, props in pairs(painted) do
-        for prop, key in pairs(props) do
-            pcall(function() inst[prop] = type(key) == "function" and key(Theme) or Theme[key] end)
+        if inst.Parent == nil then
+            painted[inst] = nil
+        else
+            for prop, key in pairs(props) do
+                pcall(function() inst[prop] = type(key) == "function" and key(Theme) or Theme[key] end)
+            end
         end
     end
     for _, fn in ipairs(self._onTheme) do pcall(fn) end
@@ -2756,29 +2762,85 @@ function Window:AddSettings(opts)
         Callback = function(c) Library:SetAccent(c) end,
     })
 
+    -- selected dot: a thin lighter ring, a dark gap, then the dot, all solid circles so the edges stay smooth
     local dots = accent:AddCustom(30)
-    local rings = {}
-    local function markDot()
-        for i, r in ipairs(rings) do r.Visible = Library.Accents[i] == Theme.Accent end
+    local marks = {}
+    local function circle(x, size, colour, z, parent)
+        local c = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, 14), Size = UDim2.fromOffset(size, size),
+            BackgroundColor3 = colour, BorderSizePixel = 0, ZIndex = z, Parent = parent,
+        })
+        corner(c, FULL)
+        return c
     end
+    local function markDot()
+        local preset = table.find(Library.Accents, Theme.Accent) ~= nil
+        for i, m in ipairs(marks) do
+            local on = (m.custom and not preset) or Library.Accents[i] == Theme.Accent
+            if on and not m.ring.Visible then
+                m.pop.Scale = 0.7
+                tween(m.pop, { Scale = 1 }, Motion.Slow, Enum.EasingStyle.Back)
+            end
+            m.ring.Visible = on
+        end
+    end
+    local function selectionRing(x)
+        local ring = circle(x, 23, Theme.Accent, 7, dots)
+        paint(ring, "BackgroundColor3", function(t) return t.Accent:Lerp(Color3.new(1, 1, 1), 0.22) end)
+        ring.Visible = false
+        local gap = circle(0, 20, rgb(14, 14, 14), 7, ring)
+        gap.Position = UDim2.fromScale(0.5, 0.5)
+        return ring
+    end
+    local function dotButton(x)
+        return hit(dots, {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, 14), Size = UDim2.fromOffset(24, 24),
+            ZIndex = 10,
+        })
+    end
+
     for i, colour in ipairs(Library.Accents) do
         local x = 20.5 + (i - 1) * 28
-        local dot = new("Frame", {
-            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, 14), Size = UDim2.fromOffset(16, 16),
-            BackgroundColor3 = colour, BorderSizePixel = 0, ZIndex = 7, Parent = dots,
-        })
-        corner(dot, FULL)
-        local ringFrame = frame({
-            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, 14), Size = UDim2.fromOffset(21, 21),
-            Visible = false, ZIndex = 7, Parent = dots,
-        })
-        corner(ringFrame, FULL)
-        stroke(ringFrame, "Accent", 1.5)
-        rings[i] = ringFrame
-        local button = hit(dots, {
-            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, 14), Size = UDim2.fromOffset(24, 24), ZIndex = 8,
-        })
-        button.MouseButton1Click:Connect(function() accentColor:Set(colour) end)
+        local ring = selectionRing(x)
+        circle(x, 16, colour, 8, dots)
+        marks[i] = { ring = ring, pop = new("UIScale", { Parent = ring }) }
+        dotButton(x).MouseButton1Click:Connect(function() accentColor:Set(colour) end)
+    end
+
+    -- custom: a hue dot with the current accent in the middle, opens the picker. it takes the ring
+    -- whenever the accent isn't one of the presets
+    do
+        local x = 20.5 + #Library.Accents * 28
+        local ring = selectionRing(x)
+        local wheel = circle(x, 16, Color3.new(1, 1, 1), 8, dots)
+        local hues = {}
+        for k = 0, 6 do table.insert(hues, ColorSequenceKeypoint.new(k / 6, Color3.fromHSV(k / 6 % 1, 0.75, 1))) end
+        new("UIGradient", { Color = ColorSequence.new(hues), Rotation = 45, Parent = wheel })
+        local middle = circle(0, 7, Theme.Accent, 9, wheel)
+        middle.Position = UDim2.fromScale(0.5, 0.5)
+        paint(middle, "BackgroundColor3", "Accent")
+        stroke(middle, "Panel", 1.5)
+        table.insert(marks, { ring = ring, pop = new("UIScale", { Parent = ring }), custom = true })
+
+        -- a drag fires many times a frame and every accent change repaints the whole ui, so batch them
+        local pending = nil
+        local function apply(c)
+            if c == Theme.Accent then return end
+            local queued = pending ~= nil
+            pending = c
+            if queued then return end
+            task.defer(function()
+                local latest = pending
+                pending = nil
+                accentColor:Set(latest)
+            end)
+        end
+
+        local button = dotButton(x)
+        button.MouseButton1Click:Connect(function()
+            if popupOwnedBy(button) then closePopup() return end
+            openPicker(button, button, function() return Theme.Accent, 0 end, apply, false)
+        end)
     end
     Library:OnTheme(markDot)
     markDot()
