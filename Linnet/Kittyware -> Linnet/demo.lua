@@ -1,6 +1,6 @@
 local Players = game:GetService("Players")
 
-local LIB_URL = "https://raw.githubusercontent.com/relatabIe/Imguis-ported-to-lua/main/Kittyware/lib.lua"
+local LIB_URL = "https://github.com/relatabIe/Imguis-ported-to-lua/blob/main/Linnet/Kittyware%20-%3E%20Linnet/lib.lua"
 local Library
 if isfile and readfile and isfile("kittyware/lib.lua") then
     Library = loadstring(readfile("kittyware/lib.lua"))()
