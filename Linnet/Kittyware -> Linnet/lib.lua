@@ -2753,27 +2753,39 @@ function Window:AddSettings(opts)
         Callback = function(c) Library:SetAccent(c) end,
     })
 
+    -- selected dot: a thin lighter ring, a dark gap, then the dot, all solid circles so the edges stay smooth
     local dots = accent:AddCustom(30)
-    local rings = {}
+    local marks = {}
+    local function circle(x, size, colour, z, parent)
+        local c = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, 14), Size = UDim2.fromOffset(size, size),
+            BackgroundColor3 = colour, BorderSizePixel = 0, ZIndex = z, Parent = parent,
+        })
+        corner(c, FULL)
+        return c
+    end
     local function markDot()
-        for i, r in ipairs(rings) do r.Visible = Library.Accents[i] == Theme.Accent end
+        for i, m in ipairs(marks) do
+            local on = Library.Accents[i] == Theme.Accent
+            if on and not m.ring.Visible then
+                m.pop.Scale = 0.7
+                tween(m.pop, { Scale = 1 }, Motion.Slow, Enum.EasingStyle.Back)
+            end
+            m.ring.Visible = on
+        end
     end
     for i, colour in ipairs(Library.Accents) do
         local x = 20.5 + (i - 1) * 28
-        local dot = new("Frame", {
-            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, 14), Size = UDim2.fromOffset(16, 16),
-            BackgroundColor3 = colour, BorderSizePixel = 0, ZIndex = 7, Parent = dots,
-        })
-        corner(dot, FULL)
-        local ringFrame = frame({
-            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, 14), Size = UDim2.fromOffset(21, 21),
-            Visible = false, ZIndex = 7, Parent = dots,
-        })
-        corner(ringFrame, FULL)
-        stroke(ringFrame, "Accent", 1.5)
-        rings[i] = ringFrame
+        local ring = circle(x, 23, colour, 7, dots)
+        paint(ring, "BackgroundColor3", function(t) return t.Accent:Lerp(Color3.new(1, 1, 1), 0.22) end)
+        ring.Visible = false
+        local gap = circle(11.5, 20, rgb(14, 14, 14), 7, ring)
+        gap.Position = UDim2.fromScale(0.5, 0.5)
+        circle(x, 16, colour, 8, dots)
+        marks[i] = { ring = ring, pop = new("UIScale", { Parent = ring }) }
         local button = hit(dots, {
-            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, 14), Size = UDim2.fromOffset(24, 24), ZIndex = 8,
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, 14), Size = UDim2.fromOffset(24, 24),
+            ZIndex = 9,
         })
         button.MouseButton1Click:Connect(function() accentColor:Set(colour) end)
     end
