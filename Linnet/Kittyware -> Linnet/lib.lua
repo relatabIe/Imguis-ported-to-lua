@@ -2459,6 +2459,8 @@ function Panel:AddToggle(flag, opts)
     local extraCount = 0
 
     local toggle = register(flag, { Type = "Toggle", Value = false, Text = opts.Text }, opts)
+    toggle._row = row
+    toggle._extras = extras
 
     function toggle:Set(v, silent)
         v = v and true or false
@@ -2804,8 +2806,12 @@ function Panel:AddKeybind(flag, opts)
         AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 0), Size = UDim2.fromOffset(0, 32),
         AutomaticSize = Enum.AutomaticSize.X, ZIndex = 8, Parent = row,
     })
-    list(holder, true, 0, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
-    return (keyChip(holder, flag, opts, 25, 8))
+    list(holder, true, 6, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
+    local bind, chip = keyChip(holder, flag, opts, 25, 8)
+    bind._row = row
+    bind._extras = holder
+    bind._chip = chip
+    return bind, chip
 end
 
 function Panel:AddColor(flag, opts)
@@ -3965,12 +3971,17 @@ do
         local cb = callbackOf(p)
         local def = pick(p, "def", "default", "toggle", "toggled") and true or false
         local e = element(self, p, def)
+        local nm = nameOf(p, "toggle")
         local native = self.native:AddToggle({
-            Text = nameOf(p, "toggle"), Tooltip = pick(p, "tooltip"),
+            Text = nm, Tooltip = pick(p, "tooltip"),
             Callback = function(v) e.current = v cb(v) end,
         })
         native:Set(def, true)
         e.native = native
+        e.name = nm
+        e.callback = cb
+        e.row = native._row
+        e.extras = native._extras
         function e:set(v) if v ~= nil then native:Set(v) end end
         return e
     end
@@ -4072,10 +4083,12 @@ do
         local changed = pick(p, "changecallback")
         local def = toKey(pick(p, "def", "default"))
         local e = element(self, p, keyInfo(def))
+        local nm = nameOf(p, "keybind")
+        local allowed = pick(p, "allowed") or 1
         local native
         native = self.native:AddKeybind({
-            Text = nameOf(p, "keybind"), Default = def, Modes = false, Tooltip = pick(p, "tooltip"),
-            KeyboardOnly = (pick(p, "allowed") or 1) ~= 1,
+            Text = nm, Default = def, Modes = false, Tooltip = pick(p, "tooltip"),
+            KeyboardOnly = allowed ~= 1,
             Pressed = function() cb(native.Value) end,
             Callback = function(key)
                 e.current = keyInfo(key)
@@ -4083,6 +4096,13 @@ do
             end,
         })
         e.native = native
+        e.name = nm
+        e.callback = cb
+        e.changeCallback = changed
+        e.allowed = allowed
+        e.row = native._row
+        e.extras = native._extras
+        e.value = native._chip
         function e:set(key)
             key = toKey(key)
             if key then native:SetKey(key) end
